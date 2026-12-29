@@ -89,6 +89,25 @@ async function check(page, mobile) {
   await get("#card").waitFor({state:"hidden"});
   assert.equal(await get("#results").evaluate(el => el.scrollTop), scroll);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+
+  // Check the most crowded area with only a short phone screen available.
+  if (page.viewportSize().width === 375) {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await get("#tab-map").click();
+    await get('.glabel[data-group="Culture & identity"]').press("Enter");
+    const labels = await get(".tlabel text:visible").evaluateAll(nodes => nodes.map(node => {
+      const { left, right, top, bottom } = node.getBoundingClientRect();
+      return { name: node.textContent, left, right, top, bottom };
+    }));
+    assert(labels.length > 1);
+    for (const [i, a] of labels.entries()) {
+      assert(a.left >= 0 && a.right <= 320, a.name);
+      for (const b of labels.slice(i + 1)) {
+        assert(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+          `Overlapping labels: ${a.name} and ${b.name}`);
+      }
+    }
+  }
   assert.deepEqual(errors, []);
 }
 

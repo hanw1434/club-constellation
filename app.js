@@ -494,24 +494,31 @@
   function placeLabels(labels, k) {
     const w = pxW(), h = pxH(), placed = [];
     const font = w < 540 ? 12 : w < 810 ? 13 : 15;
+    // SVG text boxes include the outline in Firefox. Leave space for it on both axes.
+    const lineHeight = font + 11;
     ruler.font = `650 ${font}px system-ui`;
     // Leave room for the breadcrumb and legend inside a small map.
     const minY = state.focus ? Math.max(58, $("#crumbs").offsetHeight + 33) : 12;
     const maxY = h - 56;
+    // On a short screen, align dense groups to shared rows so gaps between
+    // earlier labels cannot strand the last few without a full line of space.
+    const dense = labels.length * lineHeight * 1.5 > maxY - minY;
+    const step = dense ? lineHeight : lineHeight / 2;
     for (const { text, center, theme } of labels) {
       const x = (center.x - view.x) / k, y = (center.y - view.y) / k;
       const radius = center.r / k;
-      const half = ruler.measureText(text.textContent).width / 2 + 5;
-      const top = y - radius - 9;
+      const half = ruler.measureText(text.textContent).width / 2 + 6;
+      const top = Math.max(minY, Math.min(maxY, y - radius - 9));
+      const start = dense ? minY + Math.round((top - minY) / step) * step : top;
       let best = null;
-      for (let attempt = 0; attempt <= 2 * Math.ceil(h / 11); attempt++) {
+      for (let attempt = 0; attempt <= 2 * Math.ceil(h / step); attempt++) {
         const dy = (attempt % 2 ? -1 : 1) * Math.ceil(attempt / 2);
-        const cy = Math.max(minY, Math.min(maxY, top)) + dy * 11;
+        const cy = start + dy * step;
         const max = w - half - (cy < 165 ? 66 : 5);
         const min = half + 5;
         const cx = Math.min(Math.max(x, min), Math.max(min, max));
         if (cy < minY || cy > maxY || (cx - half < 115 && cy < 58)) continue;
-        const overlap = placed.some(p => Math.abs(cx - p.cx) < half + p.half && Math.abs(cy - p.cy) < font + 6);
+        const overlap = placed.some(p => Math.abs(cx - p.cx) < half + p.half && Math.abs(cy - p.cy) < lineHeight);
         if (!overlap) { best = { cx, cy, half }; break; }
       }
       const pos = best || { cx: Math.max(half, Math.min(w - half, x)), cy: top, half };

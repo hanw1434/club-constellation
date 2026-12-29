@@ -68,4 +68,4 @@ Record the evidence URLs under `legitimacy`, then run `python3 -I scripts/build_
 
 Use **/** to search and **Enter** to focus the first result. The bookmark button saves a club for this tab only. If session storage is unavailable, saves last until reload. **Copy link** shares only the selected club. Back or Escape returns to the previous results.
 
-For an optional UI smoke test, run the local server on port 8765. With Playwright and its Chromium browser available locally, run `node scripts/check_ui.cjs` from the repository root. The checks cover search, list batching, saved clubs, filters, browser navigation and keyboard map controls at three widths. They do not follow outbound links.
+For an optional UI smoke test, run the local server on port 8765. With Playwright and its Chromium browser available locally, run `node scripts/check_ui.cjs` from the repository root. The checks cover search, list batching, saved clubs, filters, browser navigation and keyboard map controls at three widths. A separate check looks for overlapping labels on a 320 × 640 phone screen. The tests do not follow outbound links.

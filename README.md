@@ -63,3 +63,9 @@ Requests arrive through the listing form. Add one to `data/unlisted.json` only a
 3. a published, open way to join or apply.
 
 Record the evidence URLs under `legitimacy`, then run `python3 -I scripts/build_data.py`.
+
+## Directory controls and local checks
+
+Use **/** to search and **Enter** to focus the first result. The bookmark button saves a club for this tab only. If session storage is unavailable, saves last until reload. **Copy link** shares only the selected club. Back or Escape returns to the previous results.
+
+For an optional UI smoke test, run the local server on port 8765. With Playwright and its Chromium browser available locally, run `node scripts/check_ui.cjs` from the repository root. The checks cover search, list batching, saved clubs, filters, browser navigation and keyboard map controls at three widths. They do not follow outbound links.

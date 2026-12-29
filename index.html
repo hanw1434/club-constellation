@@ -4,61 +4,89 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Club Constellation</title>
-  <meta name="description" content="Find Harvard student organizations by interest, and see how to join each one.">
-  <meta name="theme-color" content="#060818">
+  <meta name="description" content="Find Harvard student organizations by interest and see how to join each one.">
+  <meta name="theme-color" content="#0c111e">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <a class="skip" href="#results">Skip to results</a>
   <header class="top">
-    <div class="brand">
-      <h1>Club Constellation</h1>
-      <p class="tagline">Find student organizations by interest, then see exactly how to join.</p>
-    </div>
-    <form class="search" role="search" onsubmit="return false">
-      <label for="q" class="visually-hidden">Search clubs</label>
-      <input id="q" type="search" autocomplete="off" spellcheck="false"
-             placeholder="Try “robotics”, “dance”, “community service”, or a club name">
-    </form>
-    <div class="filters">
-      <div class="chips" role="group" aria-label="Interest area (one at a time; shows it on the map and in the list)" id="chips"></div>
-      <div class="filter-row">
-        <label>School
-          <select id="school"><option value="">All schools</option></select>
-        </label>
-        <label class="toggle"><input type="checkbox" id="offices"> Show offices &amp; programs</label>
-        <button type="button" id="clear" class="link-btn" hidden>Clear filters</button>
+    <div class="toolbar">
+      <div class="brand">
+        <svg viewBox="0 0 44 44" width="42" height="42" fill="none" aria-hidden="true">
+          <path d="M5 28 15 9l13 12 10-12M5 28l23-7 5 15Z" stroke="currentColor" stroke-width="1.6"/>
+          <g fill="currentColor"><circle cx="5" cy="28" r="3"/><circle cx="15" cy="9" r="3.5"/><circle cx="33" cy="36" r="2.5"/>
+            <path d="M28 11Q29 20 38 21 29 22 28 31 27 22 18 21 27 20 28 11M38 3Q39 8 44 9 39 10 38 15 37 10 32 9 37 8 38 3"/></g>
+        </svg>
+        <div><h1>Club Constellation</h1><p>Harvard student organizations</p></div>
       </div>
+      <form class="search" role="search" onsubmit="return false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <label for="q" class="visually-hidden">Search clubs</label>
+        <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Search clubs or interests" aria-keyshortcuts="/">
+        <kbd aria-hidden="true">/</kbd>
+      </form>
+      <div class="school-menu">
+        <button id="filter-button" class="control" aria-expanded="false" aria-controls="filter-options">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+          <span id="school-label">All schools</span><span class="visually-hidden">Filters</span>
+        </button>
+        <div id="filter-options" class="popover" hidden>
+          <label for="school">School</label>
+          <select id="school"><option value="">All schools</option></select>
+          <label class="toggle"><input type="checkbox" id="offices"> Include offices &amp; programs</label>
+          <button type="button" class="control" id="done">Done</button>
+        </div>
+      </div>
+      <button class="control" id="saved" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4q0-1 1-1h12q1 0 1 1v17l-7-5-7 5Z"/></svg>
+        Saved <span id="saved-count">0</span>
+      </button>
     </div>
-    <p class="coverage" id="coverage"></p>
+    <div class="areas">
+      <div class="chips" role="group" aria-label="Interest area" id="chips"></div>
+      <button class="previous-chips" type="button" aria-label="Previous interests" hidden>‹</button>
+      <button class="scroll-chips" type="button" aria-label="More interests" hidden>›</button>
+    </div>
     <div class="tabs" role="tablist" aria-label="View">
       <button role="tab" id="tab-list" aria-controls="results-pane" aria-selected="true">List</button>
       <button role="tab" id="tab-map" aria-controls="map-pane" aria-selected="false">Map</button>
     </div>
   </header>
 
-  <main class="layout">
-    <section class="results-pane" id="results-pane" aria-label="Results" role="tabpanel">
-      <p class="count" id="count" aria-live="polite"></p>
-      <div id="results" tabindex="-1"></div>
+  <main class="layout" data-view="list">
+    <section class="results-pane" id="results-pane" aria-label="Results">
+      <div class="results-head">
+        <div class="results-title">
+          <p id="count" aria-live="polite">Loading clubs…</p>
+          <button type="button" id="clear" class="link-btn" hidden>Clear filters</button>
+        </div>
+        <button id="coverage" type="button" aria-haspopup="dialog"></button>
+      </div>
+      <div id="results" tabindex="-1" aria-busy="true">
+        <noscript>This directory needs JavaScript to search and display clubs.</noscript>
+      </div>
     </section>
 
-    <section class="map-pane" id="map-pane" aria-label="Constellation map" role="tabpanel">
+    <section class="map-pane" id="map-pane" aria-label="Constellation map">
       <canvas id="sky" aria-hidden="true"></canvas>
       <nav class="crumbs" id="crumbs" aria-label="Map location"></nav>
       <details class="legend">
         <summary>How to read the map</summary>
-        <p>Each star is a club; each coloured glow is an interest area. Click an area (its name, glow or any star) to fly in, then click a cluster to open it full-pane with every club named. Click a club's name or dot for details. The chips above pick an area, one at a time.</p>
-        <p>Inside a cluster, lines join clubs whose descriptions are similar. Bigger, brighter stars have a description, a clear way to join and more related clubs. Size never reflects member counts or selectivity.</p>
-        <p>Nearby clubs share interests; the map doesn't show shared members or formal affiliations.</p>
+        <p>Each star is a club. Pick an interest, then a cluster, to see names. Choose a club to see how to join.</p>
+        <p>Lines connect clubs with similar descriptions. They don’t indicate shared members or formal affiliations.</p>
+        <p>Stars grow with more complete listings, related clubs and better search matches. Size doesn’t show membership or selectivity.</p>
+        <p>Drag or use the arrow keys to pan. Use + or − to zoom and Esc to go back.</p>
       </details>
       <div class="map-controls">
         <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
         <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
-        <button type="button" id="zoom-reset" aria-label="Show whole map">⤢</button>
+        <button type="button" id="zoom-reset" aria-label="Show whole map">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></svg>
+        </button>
       </div>
       <svg id="map" tabindex="0" role="group"
-           aria-label="Galaxy map of clubs grouped into interest areas. Tab to an area or sub-area name and press Enter to zoom in. The results list has the same clubs as text. Arrow keys pan, plus and minus zoom.">
+           aria-label="Galaxy map of clubs. Tab to an area and press Enter to explore. Arrow keys pan, plus and minus zoom. The results list has the same clubs as text.">
         <g id="world"></g>
       </svg>
       <section class="detail" id="detail" hidden aria-labelledby="detail-title">
@@ -70,14 +98,19 @@
 
     <aside class="card" id="card" hidden aria-labelledby="card-title"></aside>
   </main>
-
   <footer class="foot">
-    <p><strong>Independent student project, not affiliated with Harvard.</strong>
-      Details come from public directory pages and club websites; topics are inferred and may be imperfect.
-      Ranking reflects how well a club matches your search, never size or selectivity.</p>
-    <p id="listing-request"></p>
+    <p>Independent student project, not affiliated with Harvard.</p>
+    <button type="button" class="link-btn" id="about">About the data</button>
   </footer>
-
+  <dialog id="info" aria-labelledby="info-title">
+    <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+    <h2 id="info-title">About the directory</h2>
+    <p id="breakdown"></p>
+    <p>Club details come from public directories and club websites. Topics are inferred and may be imperfect. Search ranks clubs by relevance, never size or selectivity.</p>
+    <p>Searches stay on this page. Saved clubs are kept in this tab until you close it.</p>
+    <p id="listing-request"></p>
+  </dialog>
+  <div id="message" role="status"></div>
   <script src="config.js"></script>
   <script src="app.js"></script>
 </body>

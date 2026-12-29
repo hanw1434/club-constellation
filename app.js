@@ -135,6 +135,7 @@
   // the list narrows to the selected area; the map keeps other areas visible (dimmed) for context
   const listVisible = (o) => visible(o) && (!state.area || o.topic_group === state.area);
   function visible(o) {
+    if (savedOnly && !saved.has(o.id)) return false;
     if (!groupShown(o.topic_group)) return false;
     if (o.org_type === "office_program" && !state.offices) return false;
     if (state.school && o.school !== state.school) return false;
@@ -159,62 +160,145 @@
     return p ? p[3] : "See details";
   }
 
+  // Only explicit saves live in this browser tab. Search text is never written to storage.
+  const SAVES = "club-constellation:saved";
+  const saved = new Set();
+  let savedOnly = false, messageTimer;
+  function announce(text) {
+    clearTimeout(messageTimer);
+    $("#message").textContent = text;
+    messageTimer = setTimeout(() => { $("#message").textContent = ""; }, 2500);
+  }
+  function saveButton(o) {
+    return `<button type="button" class="save" data-save="${esc(o.id)}" aria-label="Save ${esc(o.name)}"
+        aria-pressed="${saved.has(o.id)}" title="${saved.has(o.id) ? "Remove from saved" : "Save in this tab"}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4q0-1 1-1h12q1 0 1 1v17l-7-5-7 5Z"/></svg></button>`;
+  }
+  function toggleSave(id) {
+    if (saved.has(id)) saved.delete(id); else saved.add(id);
+    let feedback = saved.has(id) ? "Saved in this tab" : "Removed from saved";
+    try { sessionStorage.setItem(SAVES, JSON.stringify([...saved])); }
+    catch { feedback += " · Changes last until reload"; }
+    announce(feedback);
+    $("#saved-count").textContent = saved.size;
+    document.querySelectorAll(`[data-save="${CSS.escape(id)}"]`).forEach((button) => {
+      button.setAttribute("aria-pressed", saved.has(id));
+      button.title = saved.has(id) ? "Remove from saved" : "Save in this tab";
+    });
+    if (savedOnly) {
+      const hadFocus = $("#results").contains(document.activeElement);
+      render();
+      if (hadFocus) ($("#results .row") || $("#saved")).focus();
+    }
+  }
+
   function rowHtml(o, why) {
     const meta = [o.school, o.theme || o.official_category].filter(Boolean).map(esc).join(" · ");
     return `<li><button class="row" data-id="${esc(o.id)}" style="--c:${color(o.topic_group)}" aria-current="${state.selected === o.id}">
       <span class="name">${esc(o.name)}</span>
       ${o.description ? `<span class="desc">${esc(o.description)}</span>` : ""}
       <span class="meta"><span class="status ${esc(o.join_status)}">${esc(statusLabel(o))}</span><span>${meta}</span></span>
-      ${why && why.length ? `<span class="why">Matched ${why.join(" · ")}</span>` : ""}
-    </button></li>`;
+      ${why?.length ? `<span class="why">Matched ${why.join(" · ")}</span>` : ""}
+    </button>${saveButton(o)}</li>`;
+  }
+
+  const results = $("#results");
+  let rows = [], rendered = 0;
+  const loadMore = new IntersectionObserver(([entry]) => {
+    if (entry.isIntersecting && entry.target.isConnected) appendRows();
+  }, { root: results, rootMargin: "0px 0px 280px" });
+
+  function appendRows(until = rendered + 40) {
+    const more = $("#more");
+    const focused = more && document.activeElement === more;
+    loadMore.disconnect();
+    more?.remove();
+    let first;
+    while (rendered < Math.min(rows.length, until)) {
+      const { o, why, heading, total } = rows[rendered++];
+      if (heading) {
+        results.insertAdjacentHTML("beforeend", `<h2 class="group-h" style="--c:${color(o.topic_group)}">
+          <span class="sw"></span>${esc(heading)} <span>${total}</span></h2><ol></ol>`);
+      }
+      if (!results.lastElementChild) results.append(document.createElement("ol"));
+      const list = results.lastElementChild;
+      list.insertAdjacentHTML("beforeend", rowHtml(o, why));
+      first ||= list.lastElementChild.firstElementChild;
+    }
+    if (rendered < rows.length) {
+      results.insertAdjacentHTML("beforeend", '<button id="more" class="control">Show more clubs</button>');
+      loadMore.observe($("#more"));
+    }
+    if (focused) first?.focus();
   }
 
   function render() {
     const q = state.q.trim();
-    // The list mirrors the map: while a cluster view is open, the list shows that cluster in the
-    // same reading order. A search still covers the whole area (and dims the cluster's other stars).
     const scope = !q && !detail.hidden ? clusterOf(state.focus) : null;
     const vis = state.orgs.filter((o) => listVisible(o) && (!scope || (o.topic_group === scope.g && (!scope.t || o.theme === scope.t))));
-    let html = "", shown, res = null;
+    const res = q ? search(vis, q) : [];
+    state.tiers = new Map(res.map((r) => [r.o.id, r.tier]));
+    layoutDetail();
+    const count = $("#count");
+    const oldScroll = results.scrollTop, oldSize = rendered;
+    const groupRows = (members, heading) => members.map((o, i) => ({o, heading: i ? null : heading, total: members.length}));
     if (q) {
-      res = search(vis, q);
-      shown = new Set(res.map((r) => r.o.id));
-      state.tiers = new Map(res.map((r) => [r.o.id, r.tier]));
-    } else {
-      shown = new Set(vis.map((o) => o.id));
-      state.tiers = new Map();
-    }
-    layoutDetail();  // place the cluster view first, so the list can follow its on-screen order
-    if (q) {
-      $("#count").textContent = res.length ? `${res.length} match “${q}”` : "";
-      html = res.length ? `<ol>${res.map((r) => rowHtml(r.o, r.why)).join("")}</ol>`
-        : `<p class="empty">No clubs match “${esc(q)}”. Try a broader interest such as “music”, “service” or “tech”.</p>`;
+      count.textContent = `${res.length} ${res.length === 1 ? "match" : "matches"}`;
+      rows = res;
     } else if (scope) {
       const at = new Map(detailOrder.map((id, i) => [id, i]));
-      const rows = [...vis].sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9));
-      const name = scope.t || scope.g;
-      $("#count").innerHTML = `${rows.length} clubs in ${esc(name)}, in the order shown on the map · `
-        + `<button type="button" class="link-btn" id="widen">Show all ${scope.t ? esc(scope.g) : "areas"}</button>`;
-      html = `<h2 class="group-h" style="--c:${color(scope.g)}"><span class="sw"></span>${esc(name)} <span>(${rows.length})</span></h2><ol>${rows.map((o) => rowHtml(o)).join("")}</ol>`;
+      vis.sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity));
+      count.innerHTML = `${vis.length} in ${esc(scope.t || scope.g)}
+        <button type="button" class="link-btn" id="widen">Show all ${scope.t ? esc(scope.g) : "areas"}</button>`;
+      rows = groupRows(vis, scope.t || scope.g);
     } else {
-      $("#count").textContent = state.area ? `${vis.length} organizations in ${state.area}` : `${vis.length} organizations, grouped by interest`;
-      for (const g of state.groups) {
-        const members = vis.filter((o) => o.topic_group === g);
-        if (!members.length) continue;
-        html += `<h2 class="group-h" style="--c:${color(g)}"><span class="sw"></span>${esc(g)} <span>(${members.length})</span></h2><ol>${members.map((o) => rowHtml(o)).join("")}</ol>`;
-      }
+      count.textContent = `${vis.length.toLocaleString("en-US")}${savedOnly ? " saved" : ""} ${vis.length === 1 ? "organization" : "organizations"}`;
+      rows = state.groups.flatMap(g => groupRows(vis.filter(o => o.topic_group === g), g));
     }
-    $("#results").innerHTML = html;
+    results.replaceChildren();
+    rendered = 0;
+    appendRows(oldScroll ? Math.max(40, oldSize) : 40);
+    results.scrollTop = oldScroll;
+    if (!rows.length) {
+      const empty = savedOnly && !saved.size;
+      results.innerHTML = `<div class="empty"><strong>${empty ? "No saved clubs yet" : "No matches"}</strong>
+        ${empty ? "Use the bookmark beside a club to keep it in this tab." : "Try another interest or broaden your filters."}
+        <button type="button" id="reset-results" class="control">Browse all clubs</button></div>`;
+    }
+    const totals = new Map();
     for (const [id, el] of stars) {
-      el.classList.toggle("hidden", !visible(state.byId.get(id)));
-      el.classList.toggle("dim", !!q && !shown.has(id));
+      const o = state.byId.get(id);
+      if (visible(o) && (!q || state.tiers.has(id))) {
+        for (const key of [o.topic_group, o.topic_group + "|" + o.theme]) totals.set(key, (totals.get(key) || 0) + 1);
+      }
+      el.classList.toggle("hidden", !visible(o));
+      el.classList.toggle("dim", !!q && !state.tiers.has(id));
     }
     for (const [g, ge] of Object.entries(groupEls)) {
       const on = groupShown(g);
+      ge.count = totals.get(g) || 0;
+      ge.labelText.querySelector(".cnt").textContent = ge.count;
+      ge.label.setAttribute("aria-label", `${g}: ${ge.count} clubs. Zoom in`);
+      ge.label.classList.toggle("unmatched", !ge.count);
+      for (const b of ge.themes.children) {
+        const t = b.dataset.theme;
+        const n = totals.get(g + "|" + t) || 0;
+        b.firstChild.textContent = `${t} · ${n}`;
+        b.classList.toggle("unmatched", !n);
+        b.setAttribute("aria-label", `${t}: ${n} clubs. Zoom in`);
+        b.dataset.count = n;
+      }
       ge.nebula.style.display = ge.label.style.display = on ? "" : "none";
-      if (ge.lines) for (const ln of ge.lines.children) ln.classList.toggle("dim", !!q && !(shown.has(ln.dataset.a) && shown.has(ln.dataset.b)));
+      if (ge.lines) for (const ln of ge.lines.children) ln.classList.toggle("dim", !!q && !(state.tiers.has(ln.dataset.a) && state.tiers.has(ln.dataset.b)));
     }
-    $("#clear").hidden = !(q || state.area || state.school || state.offices);
+    $("#saved").title = savedOnly ? "Show all clubs" : "Saved in this tab";
+    $("#clear").hidden = !(q || state.area || state.school || state.offices || savedOnly);
+    $("#saved").setAttribute("aria-pressed", savedOnly);
+    $("#saved-count").textContent = saved.size;
+    $("#school-label").textContent = state.school || "All schools";
+    $("#filter-button").classList.toggle("on", !!state.school || state.offices);
+    const coverage = state.school || "All schools";
+    $("#coverage").textContent = `${coverage} · ${state.offices ? "Includes offices & programs" : "Clubs only"}`;
     onViewChange();
   }
 
@@ -222,6 +306,15 @@
   function link(url, text, type) {
     const u = safeUrl(url);
     return u ? `<a href="${esc(u)}" target="_blank" rel="noopener" data-out="${type}">${esc(text)}</a>` : "";
+  }
+
+  function descriptionHtml(text) {
+    if (!text) return '<p class="fine">No public description yet.</p>';
+    if (text.length <= 360) return `<p>${esc(text)}</p>`;
+    const split = text.indexOf(" ", 235);
+    if (split < 0) return `<p>${esc(text)}</p>`;
+    return `<p class="intro">${esc(text.slice(0, split))}<span>…</span></p>
+      <details class="bio"><summary>Read more</summary><p>${esc(text.slice(split + 1))}</p></details>`;
   }
 
   function cardHtml(o) {
@@ -245,12 +338,14 @@
     const sources = [...new Set(Object.values(o.field_sources || {}).map(safeUrl).filter(Boolean))];
     const correction = CFG.correctionsEmail
       ? `<p class="fine"><a href="mailto:${esc(CFG.correctionsEmail)}?subject=${encodeURIComponent(`Correction: ${o.name} [${o.id}]`)}&body=${encodeURIComponent("What is wrong or missing on this card?\n\n")}">Report a correction</a></p>` : "";
-    return `<button type="button" class="close" aria-label="Close details">×</button>
+    return `<div class="card-bar"><button type="button" class="close" aria-label="Back to results">← Back</button>
+      <button type="button" class="copy-link">Copy link</button>${saveButton(o)}</div>
+      <input id="manual-link" aria-label="Copy club link" readonly hidden>
       <p class="kicker" style="--c:${color(o.topic_group)}"><span class="sw"></span>${esc([o.topic_group, o.theme].filter(Boolean).join(" › "))}</p>
       <h2 id="card-title" tabindex="-1">${esc(o.name)}</h2>
       <p class="fine">${esc([o.school, o.official_category].filter(Boolean).join(" · "))}</p>
       ${o.unlisted ? `<p class="unlisted">Not in an official Harvard directory. Listed after a check of its public website and join route.</p>` : ""}
-      ${o.description ? `<p>${esc(o.description)}</p>` : `<p class="fine">No public description yet.</p>`}
+      ${descriptionHtml(o.description)}
       <h3>${office ? "Contact" : "How to join"}</h3>${join || `<p class="fine">No public join route found yet.</p>`}
       ${others ? `<h3>Links</h3><ul class="links">${others}</ul>` : ""}
       ${related.length ? `<h3>Related clubs</h3><ul class="related">${related.map((r) => `<li><button type="button" class="link-btn" data-rel="${esc(r.id)}" style="--c:${color(r.topic_group)}"><span class="sw"></span>${esc(r.name)}</button></li>`).join("")}</ul>` : ""}
@@ -261,13 +356,28 @@
       ${correction}`;
   }
 
-  function select(id, { fromMap = false } = {}) {
+  let returnView = null;
+  const compact = matchMedia("(max-width: 860px)");
+  function syncCard() {
+    const open = !$("#card").hidden;
+    $("#results-pane").inert = open;
+    const modal = open && compact.matches;
+    for (const selector of [".top", ".foot", "#map-pane", ".skip"]) $(selector).inert = modal;
+    $("#card").setAttribute("role", modal ? "dialog" : "complementary");
+    if (modal) $("#card").setAttribute("aria-modal", "true");
+    else $("#card").removeAttribute("aria-modal");
+  }
+  compact.addEventListener("change", syncCard);
+  function select(id, { fromMap = false, fromHistory = false } = {}) {
     const o = state.byId.get(id);
     if (!o) return;
+    if (!state.selected) {
+      returnView = { area: state.area, focus: state.focus, view, id, fromMap, scroll: results.scrollTop, size: rendered };
+    }
     state.selected = id;
     // With the map on screen, the map moves to the club's cluster (and the list follows it).
     // Without it (phone list tab) only the popup opens: map focus, area and list stay as they were.
-    const mapShown = $("#map-pane").offsetWidth > 0;
+    const mapShown = L && $("#map-pane").offsetWidth > 0;
     if (mapShown) {
       state.focus = { group: o.topic_group, theme: o.theme || null };
       if (state.area !== o.topic_group) { state.area = o.topic_group; drawChips(); }  // its area's chip lights up
@@ -275,8 +385,24 @@
     const card = $("#card");
     card.innerHTML = cardHtml(o);
     card.hidden = false;
+    card.scrollTop = 0;
+    syncCard();
     card.querySelector(".close").addEventListener("click", closeCard);
-    applyFocus();
+    card.querySelector(".copy-link").onclick = async () => {
+      const url = location.origin + location.pathname + "#" + encodeURIComponent(id);
+      try {
+        await navigator.clipboard.writeText(url);
+        announce("Club link copied");
+      } catch {
+        if (state.selected !== id) return;
+        const input = $("#manual-link");
+        input.value = url;
+        input.hidden = false;
+        input.select();
+        announce("Select and copy the club link");
+      }
+    };
+    if (L) applyFocus();
     const c = mapShown && clusterOf(state.focus);
     if (c) {  // show the club inside its cluster view (this also narrows the list to that cluster)
       if (!fromMap) animateTo(clusterBox(c));
@@ -285,23 +411,52 @@
     document.querySelectorAll(".row[aria-current='true']").forEach((r) => r.setAttribute("aria-current", "false"));
     const row = document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
     if (row) { row.setAttribute("aria-current", "true"); row.scrollIntoView({ block: "nearest" }); }
-    // with a cluster view open, the popup docks over the list so the whole cluster stays visible
-    card.classList.toggle("dock-left", !detail.hidden);
-    history.replaceState(null, "", "#" + encodeURIComponent(id));
-    card.querySelector("#card-title").focus();
+    if (!fromHistory) {
+      const method = history.state?.club ? "replaceState" : "pushState";
+      history[method]({ club: true }, "", "#" + encodeURIComponent(id));
+    }
+    card.querySelector("#card-title").focus({ preventScroll: true });
   }
 
   function closeCard() {
-    const id = state.selected;
+    if (history.state?.club) history.back();
+    else {
+      history.replaceState(null, "", location.pathname + location.search);
+      dismiss();
+    }
+  }
+
+  function dismiss(restoreFocus = true) {
+    if (!state.selected) return;
+    const back = returnView;
     $("#card").hidden = true;
-    state.selected = null;
-    applyFocus();
-    onViewChange();
-    layoutDetail();  // stars slide back into the space the popup used
+    state.selected = returnView = null;
+    syncCard();
+    cancelAnimationFrame(anim);
+    clearTimeout(animFallback);
+    if (back) {
+      state.focus = back.focus;
+      state.area = back.area;
+      drawChips();
+      if (clusterOf(state.focus)) showDetail();
+      else hideDetail();
+      if (back.view) setView(back.view); else fitView();
+    }
+    if (L) applyFocus();
+    render();
+    if (!restoreFocus || !back) return;
+    appendRows(back.size);
+    results.scrollTop = back.scroll;
+    const source = back.fromMap ? dbody : results;
+    const item = source.querySelector(`[data-id="${CSS.escape(back.id)}"]`);
+    (item?.offsetParent ? item : $("#q")).focus({ preventScroll: true });
+  }
+
+  // Keep focus on the search or filter that dismissed the previous selection.
+  function leaveCard() {
+    if (!state.selected) return;
     history.replaceState(null, "", location.pathname + location.search);
-    const node = id && !detail.hidden && dbody.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
-    const row = id && document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
-    (node || (row && row.offsetParent ? row : $("#q"))).focus();
+    dismiss(false);
   }
 
   // ---------- galaxy map ----------
@@ -319,7 +474,58 @@
     return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
   }
 
+  // Use the same star positions on phones, turning the atlas to fit portrait screens.
+  // Rotate the display coordinates together, never the stored data or label text.
+  let portrait = false;
+  function orientMap() {
+    if (!svg.clientWidth) return false;
+    const vertical = pxH() > pxW() * 1.15;
+    if (portrait === vertical) return false;
+    portrait = vertical;
+    for (const point of [...state.orgs, ...Object.values(L.islands), ...Object.values(L.themes).flatMap(Object.values)]) {
+      [point.x, point.y] = vertical ? [-point.y, point.x] : [point.y, -point.x];
+    }
+    return true;
+  }
+
+  // Position labels in screen pixels. Measure with the same font as the SVG and try
+  // nearby lines first, keeping longer area names clear of their neighbours.
+  const ruler = document.createElement("canvas").getContext("2d");
+  function placeLabels(labels, k) {
+    const w = pxW(), h = pxH(), placed = [];
+    const font = w < 540 ? 12 : w < 810 ? 13 : 15;
+    ruler.font = `650 ${font}px system-ui`;
+    // Leave room for the breadcrumb and legend inside a small map.
+    const minY = state.focus ? Math.max(58, $("#crumbs").offsetHeight + 33) : 12;
+    const maxY = h - 56;
+    for (const { text, center, theme } of labels) {
+      const x = (center.x - view.x) / k, y = (center.y - view.y) / k;
+      const radius = center.r / k;
+      const half = ruler.measureText(text.textContent).width / 2 + 5;
+      const top = y - radius - 9;
+      let best = null;
+      for (let attempt = 0; attempt <= 2 * Math.ceil(h / 11); attempt++) {
+        const dy = (attempt % 2 ? -1 : 1) * Math.ceil(attempt / 2);
+        const cy = Math.max(minY, Math.min(maxY, top)) + dy * 11;
+        const max = w - half - (cy < 165 ? 66 : 5);
+        const min = half + 5;
+        const cx = Math.min(Math.max(x, min), Math.max(min, max));
+        if (cy < minY || cy > maxY || (cx - half < 115 && cy < 58)) continue;
+        const overlap = placed.some(p => Math.abs(cx - p.cx) < half + p.half && Math.abs(cy - p.cy) < font + 6);
+        if (!overlap) { best = { cx, cy, half }; break; }
+      }
+      const pos = best || { cx: Math.max(half, Math.min(w - half, x)), cy: top, half };
+      if (best) placed.push(best);
+      text.setAttribute("x", view.x + pos.cx * k);
+      text.setAttribute("y", view.y + (pos.cy + font * .32) * k);
+      text.setAttribute("font-size", ((theme ? Math.min(14, font) : font) * k).toFixed(2));
+    }
+  }
+
   function buildMap() {
+    svg.querySelector("defs")?.remove();
+    world.replaceChildren();
+    stars.clear();
     const defs = el("defs", {}, svg);
     svg.insertBefore(defs, world);
     const halo = el("radialGradient", { id: "halo" }, defs);
@@ -333,8 +539,8 @@
       el("stop", { offset: ".35", "stop-color": c }, star);
       el("stop", { offset: "1", "stop-color": c, "stop-opacity": ".35" }, star);
       const neb = el("radialGradient", { id: `neb-${i}` }, defs);
-      el("stop", { offset: "0", "stop-color": c, "stop-opacity": ".30" }, neb);
-      el("stop", { offset: ".55", "stop-color": c, "stop-opacity": ".10" }, neb);
+      el("stop", { offset: "0", "stop-color": c, "stop-opacity": ".20" }, neb);
+      el("stop", { offset: ".55", "stop-color": c, "stop-opacity": ".07" }, neb);
       el("stop", { offset: "1", "stop-color": c, "stop-opacity": "0" }, neb);
       const isl = L.islands[g];
       if (!isl) return;
@@ -346,6 +552,8 @@
         el("ellipse", { cx: isl.x + dx, cy: isl.y + dy, rx, ry, fill: `url(#neb-${i})`, "data-neb": "", "data-group": g,
           transform: `rotate(${Math.round(rnd() * 180)} ${isl.x + dx} ${isl.y + dy})` }, ng);
       }
+      // Faint orbital guides around each area separate neighbouring sets of stars.
+      el("circle", { cx: isl.x, cy: isl.y, r: isl.r, class: "orbit", stroke: c }, ng);
       const themes = (L.themes || {})[g] || {};
       // each cluster's own glow is clickable too
       for (const [t, th] of Object.entries(themes)) el("circle", { cx: th.x, cy: th.y, r: th.r * 1.15, fill: `url(#neb-${i})`, class: "tneb",
@@ -374,7 +582,7 @@
       minX = Math.min(minX, isl.x - isl.r); maxX = Math.max(maxX, isl.x + isl.r);
       minY = Math.min(minY, isl.y - isl.r - 60); maxY = Math.max(maxY, isl.y + isl.r);
     }
-    const padX = 160, padY = 50;  // wide side margins: area labels extend past their clusters
+    const padX = portrait ? 110 : 160, padY = portrait ? 330 : 145;  // wide side margins: area labels extend past their clusters
     bounds = { x: minX - padX, y: minY - padY, w: maxX - minX + 2 * padX, h: maxY - minY + 2 * padY };
     setView({ ...bounds });
   }
@@ -401,17 +609,17 @@
     const ar = pxH() / pxW();
     const cx = v.x + v.w / 2, cy = v.y + v.h / 2;
     let w = Math.max(v.w, v.h / ar);  // fit the requested box inside the visible area
-    w = Math.min(bounds.w * 1.4, Math.max(40, w));
+    w = Math.min(Math.max(bounds.w, bounds.h / ar) * 1.4, Math.max(40, w));
     const h = w * ar;
     view = { x: cx - w / 2, y: cy - h / 2, w, h };
     svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
     onViewChange();
   }
   let anim = 0, animFallback = 0;
-  function animateTo(target, ms = 650, done) {
+  function animateTo(target, ms = 340, done) {
     cancelAnimationFrame(anim);
     clearTimeout(animFallback);
-    if (REDUCED || document.hidden) { setView(target); if (done) done(); return; }
+    if (REDUCED || document.hidden || !svg.clientWidth) { setView(target); if (done) done(); return; }
     // if animation frames are throttled (background tab), still arrive and finish
     animFallback = setTimeout(() => { cancelAnimationFrame(anim); setView(target); if (done) done(); }, ms + 300);
     const from = { ...view }, t0 = performance.now();
@@ -437,9 +645,7 @@
   }
   function centerOn(o) {
     const w = Math.min(view.w, 520), h = w * (pxH() / pxW());
-    // on wide screens the card covers the right part of the map, so put the club left of centre
-    const shift = !$("#card").hidden && innerWidth > 860 ? w * 0.22 : 0;
-    animateTo({ x: o.x - w / 2 + shift, y: o.y - h / 2, w, h });
+    animateTo({ x: o.x - w / 2, y: o.y - h / 2, w, h });
   }
 
   // One selected area at a time: the chip bar, the list filter and the map all follow it
@@ -448,23 +654,28 @@
     state.area = g;
     drawChips();
     render();
-    $("#results-pane").scrollTop = 0;
+    results.scrollTop = 0;
   }
   function focusGroup(g) {
+    leaveCard();
     setArea(g);
+    if (!L) return;
     state.focus = { group: g, theme: null };
     applyFocus();
     // an area without clusters is itself a cluster: open its full-pane view after the fly-in
-    animateTo(box(L.islands[g], 1.2), 650, showDetail);
+    animateTo(box(L.islands[g], 1.2), 340, showDetail);
   }
   function focusTheme(g, t) {
     setArea(g);
+    leaveCard();
     state.focus = { group: g, theme: t };
     applyFocus();
-    animateTo(box(L.themes[g][t], 1.15), 650, showDetail);
+    animateTo(box(L.themes[g][t], 1.15), 340, showDetail);
   }
   function showGalaxy() {
+    leaveCard();
     setArea(null);
+    if (!L) return;
     state.focus = null;
     applyFocus();
     animateTo({ ...bounds });
@@ -486,12 +697,15 @@
   function showDetail() {
     const c = clusterOf(state.focus);
     if (!c) return hideDetail();
+    if (!svg.clientWidth) return;
     const key = c.g + "|" + (c.t || "");
     const fresh = key !== detailKey;
     detailKey = key;
     detail.hidden = false;
     detail.style.setProperty("--c", color(c.g));
     svg.classList.add("behind");
+    svg.setAttribute("tabindex", "-1");
+    $("#zoom-in").hidden = true;
     scheduleNames();  // clears the map's own name labels behind the view
     $("#detail-title").textContent = c.t || c.g;
     if (fresh) { dbody.querySelectorAll(".node").forEach((n) => n.remove()); detail.scrollTop = 0; }
@@ -505,15 +719,21 @@
     detailKey = null;
     detail.hidden = true;
     svg.classList.remove("behind");
-    $("#card").classList.remove("dock-left");
+    svg.setAttribute("tabindex", "0");
+    $("#zoom-in").hidden = false;
+
     scheduleNames();
     render();  // the list widens back to the area / all areas
   }
   function layoutDetail() {
     const c = clusterOf(state.focus);
-    if (!c || detail.hidden) return;
+    if (!c || detail.hidden || !svg.clientWidth) return;
     const members = state.orgs.filter((o) => o.topic_group === c.g && (!c.t || o.theme === c.t) && visible(o));
-    $("#detail-sub").textContent = `${c.t ? c.g + " · " : ""}${members.length} clubs · lines join clubs with similar descriptions`;
+    const matches = state.q.trim() ? members.filter(o => state.tiers.has(o.id)).length : members.length;
+    $("#detail-sub").textContent = matches
+      ? `${c.t ? c.g + " · " : ""}${state.q.trim() ? matches + " of " : ""}${members.length} ${members.length === 1 ? "club" : "clubs"} · Similar clubs are linked`
+      : "No matches in this cluster. Try a different interest or clear the filters.";
+    detail.style.setProperty("--crumb-space", Math.max(62, $("#crumbs").offsetHeight + 28) + "px");
     const W = detail.clientWidth || 700, H = detail.clientHeight || 500;
     // keep stars clear of the zoom buttons (the popup docks over the list, not over the cluster)
     const usable = Math.max(240, W - (innerWidth > 860 ? 48 : 8));
@@ -536,7 +756,7 @@
       n.setAttribute("aria-current", o.id === state.selected ? "true" : "false");
       return { o, n, w: n.offsetWidth, h: n.offsetHeight, d: n.firstChild.offsetWidth };
     });
-    if (!nodes.length) { dlines.innerHTML = ""; dbody.style.height = "0px"; return; }
+    if (!nodes.length) { detailOrder = []; dlines.innerHTML = ""; dbody.style.height = "0px"; return; }
     // keep the cluster's real shape, scaled to the pane, then push names apart until none overlap
     const xs = members.map((o) => o.x), ys = members.map((o) => o.y);
     const minX = Math.min(...xs), minY = Math.min(...ys);
@@ -645,6 +865,7 @@
   }
 
   function applyFocus() {
+    if (!L) return;
     const f = state.focus;
     if (!clusterOf(f)) hideDetail();
     const near = new Set();
@@ -677,6 +898,7 @@
   // Everything that depends on zoom: star sizes, label sizes, which areas show lines and sub-areas
   function onViewChange() {
     if (!view) return;
+    if (!svg.clientWidth) return;
     const k = unitsPerPx();
     // stars grow as you zoom in, but more slowly than the map, so the galaxy view stays a sky of points
     const s = Math.min(2.6, Math.max(0.5, 0.5 * Math.pow(bounds.w / view.w, 0.45)));
@@ -686,32 +908,32 @@
       c.setAttribute("r", (state.byId.get(id)._r * s * boost * k).toFixed(2));
     }
     const deep = view.w < bounds.w * 0.4;
-    const gfs = (pxW() < 520 ? 12 : 15) * k;
+    const labels = [];
     for (const [g, ge] of Object.entries(groupEls)) {
       const isl = L.islands[g];
-      // keep area names inside the view on narrow screens (rough text width estimate)
-      const half = (g.length + 4) * gfs * 0.3;
-      ge.labelText.setAttribute("x", Math.min(Math.max(isl.x, view.x + half + 4 * k), view.x + view.w - half - 4 * k));
-      ge.labelText.setAttribute("y", isl.y - isl.r - 6 * k);
-      ge.labelText.setAttribute("font-size", gfs.toFixed(2));
       const inView = isl.x + isl.r > view.x && isl.x - isl.r < view.x + view.w && isl.y + isl.r > view.y && isl.y - isl.r < view.y + view.h;
       // cluster names appear once the area fills enough of the view to read them;
       // links appear only after you click into a cluster (or into an area that has no clusters)
-      const close = view.w < isl.r * 7;
+      const close = Math.min(view.w, view.h) < isl.r * 7;
       const f = state.focus;
-      const active = groupShown(g) && close && ((f && f.group === g) || (deep && inView));
+      const active = groupShown(g) && hasThemes(g) && close && (f ? f.group === g : deep && inView);
+      const areaVisible = !f && inView && groupShown(g) && !active;
+      ge.label.style.display = areaVisible ? "" : "none";
+      if (areaVisible) labels.push({ text: ge.labelText, center: isl });
+      ge.nebula.classList.toggle("far", !!f && f.group !== g);
       const linksOn = groupShown(g) && close && !!f && f.group === g && (!!f.theme || !hasThemes(g));
       if (linksOn) ensureLines(g);
       if (ge.lines) ge.lines.style.display = linksOn ? "" : "none";
       ge.themes.style.display = active ? "" : "none";
       for (const b of ge.themes.children) {
         const th = L.themes[g][b.dataset.theme], t = b.firstChild;
-        t.setAttribute("x", th.x);
-        t.setAttribute("y", th.y - th.r * 0.55);
-        t.setAttribute("font-size", (12 * k).toFixed(2));
-        b.setAttribute("tabindex", active ? "0" : "-1");
+        const inFrame = active && th.x >= view.x && th.x <= view.x + view.w && th.y >= view.y && th.y <= view.y + view.h;
+        if (inFrame) labels.push({ text: t, center: th, theme: true });
+        b.style.display = inFrame ? "" : "none";
+        b.setAttribute("tabindex", inFrame ? "0" : "-1");
       }
     }
+    placeLabels(labels, k);
     drawSelection(k, s);
     scheduleNames();
     drawSky();
@@ -789,11 +1011,51 @@
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
     const ox = (view.x + view.w / 2 - bounds.x) / bounds.w, oy = (view.y + view.h / 2 - bounds.y) / bounds.h;
+    // An understated polar grid gives the atlas a fixed reference during a pan.
+    c.save();
+    c.translate(w * .49, h * .52);
+    c.strokeStyle = "#97b4f0";
+    c.lineWidth = .7;
+    c.globalAlpha = .1;
+    const step = Math.max(70, Math.min(w, h) / 5);
+    for (let radius = step; radius <= Math.hypot(w, h); radius += step) {
+      c.beginPath();
+      c.arc(0, 0, radius, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.globalAlpha = .06;
+    for (let i = 0; i < 12; i++) {
+      c.rotate(Math.PI / 12);
+      c.beginPath();
+      c.moveTo(-w - h, 0);
+      c.lineTo(w + h, 0);
+      c.stroke();
+    }
+    c.restore();
     for (const s of skyStars) {
       const x = (((s.x - ox * 0.25 * s.d) % 1) + 1) % 1 * w, y = (((s.y - oy * 0.25 * s.d) % 1) + 1) % 1 * h;
-      c.globalAlpha = s.a; c.fillStyle = s.c;
+      c.globalAlpha = s.a * .8; c.fillStyle = s.c;
+      if (s.r > 1.47 && s.a > .55) {
+        c.beginPath();
+        c.moveTo(x - 4, y); c.lineTo(x - .75, y - .8); c.lineTo(x, y - 5);
+        c.lineTo(x + .75, y - .8); c.lineTo(x + 4, y); c.lineTo(x + .75, y + .8);
+        c.lineTo(x, y + 5); c.lineTo(x - .75, y + .8); c.fill();
+      }
       c.beginPath(); c.arc(x, y, s.r, 0, 6.2832); c.fill();
     }
+  }
+
+  function fitView() {
+    if (!L || !svg.clientWidth) return;
+    if (orientMap()) {
+      buildMap();
+      applyFocus();
+      render();
+      if (returnView) returnView.view = null;
+    }
+    const cluster = clusterOf(state.focus);
+    setView(cluster ? clusterBox(cluster) : state.focus ? box(L.islands[state.area], 1.2) : bounds);
+    if (cluster && detail.hidden) showDetail();
   }
 
   function wireMap() {
@@ -816,8 +1078,14 @@
       showTip(t, e);
     });
     svg.addEventListener("pointerup", () => {
+      hideTip();
       if (drag && !drag.moved) activate(drag.target);
       drag = null; svg.classList.remove("dragging");
+    });
+    svg.addEventListener("pointercancel", () => {
+      drag = null;
+      svg.classList.remove("dragging");
+      hideTip();
     });
     svg.addEventListener("pointerleave", hideTip);
     svg.addEventListener("wheel", (e) => {
@@ -852,7 +1120,7 @@
       else if (b.dataset.crumb === "theme") focusTheme(f.group, f.theme);
     });
     // a resize can reflow the cluster view (and its reading order), or hide the map (phone list tab)
-    new ResizeObserver(() => { if (view) setView({ ...view }); if (!detail.hidden) render(); }).observe($("#map-pane"));
+    new ResizeObserver(() => { if (view) fitView(); if (!detail.hidden && svg.clientWidth) render(); }).observe($("#map-pane"));
   }
   // A star or glow under the pointer -> what clicking it would do right now
   function targetAction(target) {
@@ -880,75 +1148,188 @@
     const a = targetAction(target);
     if (!a) return hideTip();
     const r = $("#map-pane").getBoundingClientRect();
-    if (a.kind === "area") tip.innerHTML = `<strong>${esc(a.g)}</strong><span>${L.islands[a.g].n} clubs · click to zoom in</span>`;
-    else if (a.kind === "theme") tip.innerHTML = `<strong>${esc(a.t)}</strong><span>${L.themes[a.g][a.t].n} clubs · click to zoom in</span>`;
+    if (a.kind === "area") tip.innerHTML = `<strong>${esc(a.g)}</strong><span>${groupEls[a.g].count} clubs · click to zoom in</span>`;
+    else if (a.kind === "theme") tip.innerHTML = `<strong>${esc(a.t)}</strong><span>${groupEls[a.g].themes.querySelector(`[data-theme="${CSS.escape(a.t)}"]`)?.dataset.count || 0} clubs · click to zoom in</span>`;
     else tip.innerHTML = `<strong>${esc(a.o.name)}</strong><span>${esc(statusLabel(a.o))} · click for details</span>`;
     tip.hidden = false;
-    tip.style.left = Math.min(e.clientX - r.left + 14, r.width - 280) + "px";
-    tip.style.top = e.clientY - r.top + 14 + "px";
+    tip.style.left = Math.max(6, Math.min(e.clientX - r.left + 14, r.width - tip.offsetWidth - 8)) + "px";
+    tip.style.top = Math.min(e.clientY - r.top + 14, r.height - tip.offsetHeight - 8) + "px";
   }
   function hideTip() { tip.hidden = true; }
 
   // ---------- controls ----------
-  function drawChips() {
-    $("#chips").innerHTML = state.groups.filter((g) => g !== "Offices & programs" || state.offices)
-      .map((g) => `<button type="button" class="chip" aria-pressed="${state.area === g}" data-g="${esc(g)}" style="--c:${color(g)}"><span class="sw"></span>${esc(g)}</button>`).join("");
+  function scrollControl() {
+    const chips = $("#chips");
+    $(".previous-chips").hidden = chips.scrollLeft < 2;
+    $(".scroll-chips").hidden = chips.scrollLeft + chips.clientWidth >= chips.scrollWidth - 2;
   }
-  function buildControls() {
+  function drawChips() {
+    const groups = state.groups.filter(groupShown);
+    $("#chips").innerHTML = ["", ...groups].map(g =>
+      `<button type="button" class="chip" aria-pressed="${(state.area || "") === g}" data-g="${esc(g)}" style="--c:${color(g)}">
+      ${g ? `<span class="sw"></span>${esc(g)}` : "All interests"}</button>`).join("");
+    scrollControl();
+  }
+
+  function reset() {
+    leaveCard();
+    state.q = $("#q").value = "";
+    state.school = $("#school").value = "";
+    savedOnly = state.offices = $("#offices").checked = false;
+    results.scrollTop = 0;
+    showGalaxy();
     drawChips();
-    // a chip does what clicking its area on the map does; one at a time, click again for all areas
+    $("#chips").scrollLeft = 0;
+    render();
+    $("#q").focus();
+  }
+
+  function toggleFilters(open) {
+    $("#filter-options").hidden = !open;
+    $("#filter-button").setAttribute("aria-expanded", open);
+    (open ? $("#school") : $("#filter-button")).focus();
+  }
+  function readHash() {
+    try { return decodeURIComponent(location.hash.slice(1)); }
+    catch { return ""; }
+  }
+
+  function buildControls() {
+    try {
+      const ids = JSON.parse(sessionStorage.getItem(SAVES));
+      if (Array.isArray(ids)) for (const id of ids) if (state.byId.has(id)) saved.add(id);
+    } catch { /* Bookmarks still work in memory. */ }
+    drawChips();
+    $("#chips").addEventListener("scroll", scrollControl, { passive: true });
+    new ResizeObserver(scrollControl).observe($("#chips"));
+    $(".previous-chips").onclick = () => $("#chips").scrollBy({ left: -$("#chips").clientWidth * .75, behavior: REDUCED ? "auto" : "smooth" });
+    $(".scroll-chips").onclick = () => $("#chips").scrollBy({ left: $("#chips").clientWidth * .75, behavior: REDUCED ? "auto" : "smooth" });
     $("#chips").addEventListener("click", (e) => {
       const b = e.target.closest(".chip");
       if (!b) return;
+      leaveCard();
       const g = b.dataset.g;
-      if (state.area === g) showGalaxy(); else focusGroup(g);
+      if (!g || state.area === g) showGalaxy(); else focusGroup(g);
       const again = document.querySelector(`.chip[data-g="${CSS.escape(g)}"]`);
-      if (again) again.focus();  // chips are redrawn; keep keyboard focus on the one pressed
+      if (again) {
+        again.focus({ preventScroll: true });
+        again.scrollIntoView({ block: "nearest", inline: "center" });
+      }
     });
-    const schools = [...new Set(state.orgs.map((o) => o.school))].sort((a, b) => (a === "Harvard College" ? -1 : b === "Harvard College" ? 1 : a.localeCompare(b)));
-    $("#school").insertAdjacentHTML("beforeend", schools.map((s) => `<option>${esc(s)}</option>`).join(""));
-    $("#school").addEventListener("change", (e) => { state.school = e.target.value; render(); });
-    $("#offices").addEventListener("change", (e) => {
+    const schools = [...new Set(state.orgs.map(o => o.school))].sort((a, b) =>
+      a === "Harvard College" ? -1 : b === "Harvard College" ? 1 : a.localeCompare(b));
+    $("#school").insertAdjacentHTML("beforeend", schools.map(s => `<option>${esc(s)}</option>`).join(""));
+    $("#filter-button").onclick = () => toggleFilters($("#filter-options").hidden);
+    $("#done").onclick = () => toggleFilters(false);
+    document.addEventListener("pointerdown", (e) => {
+      if (!$("#filter-options").hidden && !e.target.closest(".school-menu")) toggleFilters(false);
+      if (!e.target.closest(".legend")) $(".legend").open = false;
+    });
+    $("#school").onchange = (e) => {
+      leaveCard();
+      state.school = e.target.value;
+      results.scrollTop = 0;
+      render();
+    };
+    $("#offices").onchange = (e) => {
+      leaveCard();
       state.offices = e.target.checked;
       if (!state.offices && state.area === "Offices & programs") showGalaxy();
-      drawChips(); render();
+      drawChips();
+      render();
+    };
+    $("#saved").onclick = () => {
+      leaveCard();
+      savedOnly = !savedOnly;
+      results.scrollTop = 0;
+      if (savedOnly) {
+        state.q = $("#q").value = "";
+        state.school = $("#school").value = "";
+        state.offices = $("#offices").checked = [...saved].some(id => state.byId.get(id).org_type === "office_program");
+        showGalaxy();
+        drawChips();
+        setTab("list");
+      }
+      render();
+    };
+    let timer;
+    function runSearch() {
+      clearTimeout(timer);
+      leaveCard();
+      state.q = $("#q").value;
+      results.scrollTop = 0;
+      render();
+    }
+    $("#q").addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(runSearch, 70);
     });
-    let t;
-    $("#q").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value; render(); $("#results-pane").scrollTop = 0; }, 70); });
-    $("#q").addEventListener("keydown", (e) => {  // Enter jumps straight to the first result
-      if (e.key !== "Enter") return;
-      e.preventDefault(); clearTimeout(t); state.q = e.target.value; render();
-      const first = document.querySelector("#results .row");
-      if (first) first.focus();
+    $("#q").addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      runSearch();
+      setTab("list");
+      $("#results .row")?.focus();
     });
-    $("#clear").addEventListener("click", () => {
-      state.q = ""; $("#q").value = ""; state.school = ""; $("#school").value = "";
-      state.offices = false; $("#offices").checked = false;
-      if (state.area) showGalaxy();
-      drawChips(); render(); $("#q").focus();
+    $("#clear").onclick = reset;
+    results.addEventListener("click", (e) => {
+      const row = e.target.closest(".row");
+      if (row) select(row.dataset.id);
+      if (e.target.id === "more") appendRows();
+      if (e.target.id === "reset-results") reset();
     });
-    $("#results").addEventListener("click", (e) => { const r = e.target.closest(".row"); if (r) select(r.dataset.id); });
-    $("#count").addEventListener("click", (e) => { if (e.target.id === "widen") upOneLevel(); });
-    $("#card").addEventListener("click", (e) => { const r = e.target.closest("[data-rel]"); if (r) select(r.dataset.rel); });
-    // Esc closes the popup first, then steps out of the cluster view
+    $("#count").onclick = (e) => { if (e.target.id === "widen") upOneLevel(); };
+    $(".layout").addEventListener("click", (e) => {
+      const save = e.target.closest("[data-save]");
+      if (save) toggleSave(save.dataset.save);
+      const related = e.target.closest("[data-rel]");
+      if (related) select(related.dataset.rel);
+    });
+    $("#card").addEventListener("toggle", (event) => {
+      if (event.target.matches(".bio")) event.target.querySelector("summary").textContent = event.target.open ? "Show less" : "Read more";
+    }, true);
+    $("#coverage").onclick = $("#about").onclick = () => $("#info").showModal();
     document.addEventListener("keydown", (e) => {
+      if ($("#info").open) return;
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.closest("input,select") && $("#card").hidden) {
+        e.preventDefault();
+        $("#q").focus();
+      }
       if (e.key !== "Escape") return;
-      if (!$("#card").hidden) closeCard();
-      else if (!detail.hidden) upOneLevel();
+      if (!$("#filter-options").hidden) toggleFilters(false);
+      else if ($(".legend").open) $(".legend").open = false;
+      else if (!$("#card").hidden) closeCard();
+      else if (e.target === $("#q") && e.target.value) return;
+      else if (state.focus) upOneLevel();
     });
-    const setTab = (v) => {
-      document.querySelector(".layout").dataset.view = v;
-      $("#tab-list").setAttribute("aria-selected", v === "list");
-      $("#tab-map").setAttribute("aria-selected", v === "map");
-      if (v === "map" && view) setView({ ...view });
+    function setTab(v) {
+      $(".layout").dataset.view = v;
+      for (const id of ["list", "map"]) {
+        const tab = $("#tab-" + id);
+        tab.setAttribute("aria-selected", v === id);
+        tab.tabIndex = v === id ? 0 : -1;
+      }
+      if (v === "map" && view) fitView();
+    }
+    $(".tabs").onkeydown = e => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const v = e.key === "Home" ? "list" : e.key === "End" || $(".layout").dataset.view === "list" ? "map" : "list";
+      setTab(v);
+      $("#tab-" + v).focus();
     };
     $("#tab-list").onclick = () => setTab("list");
     $("#tab-map").onclick = () => setTab("map");
     setTab("list");
-    // qualified outbound clicks, counted by type only; search text is never sent
+    window.addEventListener("popstate", () => {
+      const id = readHash();
+      if (state.byId.has(id)) select(id, { fromHistory: true });
+      else dismiss();
+    });
+    // Only the kind of outbound action is counted.
     document.addEventListener("click", (e) => {
       const a = e.target.closest("a[data-out]");
-      if (a && window.goatcounter && window.goatcounter.count) window.goatcounter.count({ path: "out-" + a.dataset.out, title: a.dataset.out, event: true });
+      if (a && window.goatcounter?.count) window.goatcounter.count({ path: "out-" + a.dataset.out, title: a.dataset.out, event: true });
     });
   }
 
@@ -956,7 +1337,7 @@
     const by = {};
     for (const o of state.orgs) by[o.school] = (by[o.school] || 0) + 1;
     const parts = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s} ${n}`);
-    $("#coverage").textContent = `Pilot coverage: ${state.orgs.length} organizations (${parts.join(" · ")}). Not yet covered: ${NOT_COVERED}.`;
+    $("#breakdown").textContent = `Pilot coverage: ${state.orgs.length} organizations (${parts.join(" · ")}). Not yet covered: ${NOT_COVERED}.`;
     if (CFG.listingFormUrl && safeUrl(CFG.listingFormUrl)) {
       $("#listing-request").innerHTML = `Run a Harvard student organization that isn't in any official directory? <a href="${esc(CFG.listingFormUrl)}" target="_blank" rel="noopener">Request a listing</a>. Each request is checked for a public website, Harvard student leadership and an open way to join.`;
     }
@@ -970,15 +1351,38 @@
     document.head.appendChild(s);
   }
 
-  async function main() {
-    const [orgs, layout] = await Promise.all([fetch("data/orgs.json").then((r) => r.json()), fetch("data/layout.json").then((r) => r.json())]);
-    state.orgs = orgs.filter((o) => o.status !== "removed");
-    state.groups = layout.groups;
-    L = layout;
-    for (const o of state.orgs) { index(o); state.byId.set(o.id, o); }
-    buildControls(); buildMap(); wireMap(); coverage(); analytics(); applyFocus(); render();
-    const fromHash = decodeURIComponent(location.hash.slice(1));
-    if (state.byId.has(fromHash)) select(fromHash);
+  async function load(file) {
+    const response = await fetch("data/" + file + ".json");
+    if (!response.ok) throw new Error("Could not load " + file);
+    return response.json();
   }
-  main().catch((e) => { $("#results").innerHTML = `<p class="empty">Could not load club data (${esc(e.message)}).</p>`; });
+  async function main() {
+    const [orgs, layout] = await Promise.all([load("orgs"), load("layout").catch(() => null)]);
+    state.orgs = orgs.filter(o => o.status !== "removed");
+    L = layout?.islands && layout.groups ? layout : null;
+    state.groups = L?.groups || [...new Set(state.orgs.map(o => o.topic_group))];
+    for (const o of state.orgs) { index(o); state.byId.set(o.id, o); }
+    if (!L) {
+      document.body.classList.add("no-map");
+      $("#tab-map").disabled = true;
+      $("#results-pane").insertAdjacentHTML("afterbegin", '<p class="fallback">Map unavailable. <a href="">Retry</a></p>');
+    }
+    buildControls();
+    if (L) { orientMap(); buildMap(); wireMap(); applyFocus(); }
+    coverage();
+    analytics();
+    state.q = $("#q").value;
+    render();
+    results.setAttribute("aria-busy", "false");
+    const id = readHash();
+    if (state.byId.has(id)) select(id, { fromHistory: true });
+  }
+  main().catch(error => {
+    console.error(error);
+    results.setAttribute("aria-busy", "false");
+    $("#count").textContent = "Directory unavailable";
+    results.innerHTML = '<div class="empty">Could not load the club directory. Check your connection and try again.<a href="" class="control">Try again</a></div>';
+    document.body.classList.add("no-map");
+    $(".top").inert = true;
+  });
 })();
